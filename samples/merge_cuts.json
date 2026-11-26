@@ -1,0 +1,24 @@
+{
+  "guide": "埠头回声",
+  "recordings": [
+    {"recording_id": "M-A", "accession": "M-01", "duration": 3,
+     "subtitles": {"0": "桥", "1": "风", "2": "灯"}},
+    {"recording_id": "M-B", "accession": "M-02", "duration": 2,
+     "subtitles": {"0": "船", "1": "岸"}},
+    {"recording_id": "M-C", "accession": "M-03", "duration": 2,
+     "subtitles": {"0": "街", "1": "门"}}
+  ],
+  "base": [
+    {"recording_id": "M-A", "pieces": [[0, 2]]},
+    {"recording_id": "M-B", "pieces": [[0, 2]]},
+    {"recording_id": "M-A", "pieces": [[2, 3]]}
+  ],
+  "left": [
+    {"use": "Q"}, {"use": "P"}, {"use": "R"},
+    {"recording_id": "M-C", "pieces": [[0, 1]]}
+  ],
+  "right": [
+    {"use": "P", "pieces": [[1, 2]]}, {"use": "R"}, {"use": "Q"},
+    {"recording_id": "M-C", "pieces": [[1, 2]]}
+  ]
+}

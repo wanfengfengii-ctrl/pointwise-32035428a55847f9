@@ -1,0 +1,11 @@
+{
+  "guide": "河岸口述史",
+  "recordings": [
+    {"recording_id": "R-A", "accession": "A-01", "duration": 4, "subtitles": {"0": "桥", "1": "风", "3": "灯"}},
+    {"recording_id": "R-B", "accession": "B-01", "duration": 3, "subtitles": {"0": "渡", "1": "船", "2": "岸"}}
+  ],
+  "occurrences": [
+    {"recording_id": "R-B", "pieces": [[1, 3]]},
+    {"recording_id": "R-A", "pieces": [[0, 2]]}
+  ]
+}
