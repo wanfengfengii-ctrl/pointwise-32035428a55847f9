@@ -26,6 +26,10 @@ python3 -B demo.py serve --db guide.sqlite3 --port 8765
 | 查核对清单 `worklist` | `GET /worklist?guide=…` | 返回登记出处、源秒、原字和来件号。 |
 | 发行 `issue` | `POST /issues` | JSON 或页面表单提交 `guide`、`revision`。JSON 返回发布号和修订。页面提交后转到发布号对应的访客页。 |
 | 原号查稿 `read` | `GET /visitor?issue=…` | 返回按发布号存档的字幕与剪辑修订。 |
+| 打开合稿预览 `open_merge` | `POST /merge/preview` | 表单提交 `guide`、`base_revision`、`left_revision`、`right_revision`。两稿须不同且都由同一导览下所选冻结底稿直接剪出。返回合稿工作台 HTML，预览不改当前稿与修订列表。 |
+| 更新合稿处置 `merge_decision` | `POST /merge/decision` | 表单提交 `session_id`，冲突引用以 `content_<引用号>` 选侧，环上先后要求以 `drop_<前>_<后>=1` 逐条确认放弃。返回重新计算的预览。环外或不在环上的放弃返回 400，处置不变。 |
+| 冻结合稿 `merge_freeze` | `POST /merge/freeze` | 表单提交 `session_id`。冲突未选侧或顺序环未处理完返回 400；成功后 303 转到合稿试听页，合稿成为当前修订并保存三稿出处。 |
+| 合稿出处 `merge_provenance` | `GET /merge/provenance?guide=…&revision=…` | 合稿修订返回底稿、左稿、右稿及审阅会话号；普通修订返回 404。 |
 
 `GET /recordings` 列出已登记录音号。`GET /revisions?guide=…` 返回导览的当前修订与全部冻结修订号。JSON 写入使用 `application/json`，正文和表单使用 UTF-8。Python 调用也可使用对应函数。通过 `guide.source.catalog.connect_database` 建立连接，由 `guide.audition.http.initialize_database` 建表，并在用完后关闭连接。
 
@@ -60,6 +64,12 @@ python3 -B check_project.py
 python3 -B demo.py demo
 ```
 
-控制台物化项目时提供 `check_project.py`。原始测试也可直接用 `python3 -B -m unittest discover` 执行。测试以固定资料创建测试临时库，经本机环回 HTTP 读取实际控件、提交登记并领取访客稿，使用 SQLite 触发器核对发行写入失败的原子性。演示在隔离临时库里登记、编排、核对和发行，重开连接按原号查回。已有数据库不参与演示。
+控制台物化项目时提供 `check_project.py`。原始测试也可直接用 `python3 -B -m unittest discover` 执行。测试以固定资料创建测试临时库，经本机环回 HTTP 读取实际控件、提交登记并领取访客稿，使用 SQLite 触发器核对发行写入失败的原子性。演示在隔离临时库里登记、编排、核对和发行，重开连接按原号查回。`python3 -B demo.py merge-demo` 单独演示三稿合稿；`demo` 入口会先跑原有导览演示，再跑合稿冲突处置演示。已有数据库不参与演示。
 
-`guide/source` 保存录音及原字，`guide/edit` 保存引用沿革和剪辑，`guide/audition` 提供浏览器入口，`guide/review` 持有正式登记并取回原字，`guide/release` 编排并保存访客稿。
+`guide/source` 保存录音及原字，`guide/edit` 保存引用沿革和剪辑，`guide/audition` 提供浏览器入口，`guide/review` 持有正式登记并取回原字，`guide/release` 编排并保存访客稿，`guide/merge` 负责双稿三方内容合并、先后要求与顺序环处置，并把合稿与三稿出处一同冻结。
+
+## 导览双稿合并
+
+合稿工作台从首页入口进入，规则与三稿样例见 [MERGE-WORKBENCH.md](MERGE-WORKBENCH.md)。合稿只比较三份冻结修订：单侧片段改动或两侧一致改动自动合入；删除碰上改片段、或两侧改为不同片段时，编辑在预览页按引用号选侧；两支独立新增的引用即使内容相同也分别保留。保留项沿用原引用号、录音与复制出处，因此原引用的待核登记按实际覆盖继续生效。
+
+先后要求只针对最后保留的引用：底稿引用对按子稿是否颠倒底稿次序判定，含新增引用的引用对取其共同所在子稿的次序，无约束的平局按引用号排序。要求成环时，页面列出每条环上要求及其稿号出处，编辑逐条确认放弃；环外要求不能放弃、继续生效。确认只适用于审阅时的同一导览、底稿和左右子稿，错组、越权处置或仍不合法时当前稿与修订列表保持原样。冻结后的合稿可按新号试听、发行，旧发布号仍领取当时的访客稿。

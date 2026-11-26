@@ -15,6 +15,13 @@ from guide.audition.session import AuditionSessions
 from guide.edit.repository import RevisionStore
 from guide.edit.revision import GuideNotFound, RevisionNotFound, revise
 from guide.edit.validate import InvalidCut
+from guide.merge.page import render_merge_entry, render_provenance, render_workbench
+from guide.merge.session import MergeSessions
+from guide.merge.workbench import (
+    MergeConflict, MergeSessionNotFound, freeze_merge, merge_provenance, open_merge, preview_merge,
+    update_dispositions,
+)
+from guide.merge.ordering import OrderCycleError
 from guide.release.archive import ReleaseArchive
 from guide.release.presentation import render_visitor_guide
 from guide.release.publish import issue
@@ -36,7 +43,8 @@ class BadRequest(ValueError):
 
 def initialize_database(connection):
     with write_transaction(connection):
-        for owner in (RecordingCatalog, RevisionStore, AuditionSessions, MarkLedger, ReleaseArchive):
+        for owner in (RecordingCatalog, RevisionStore, AuditionSessions, MarkLedger, ReleaseArchive,
+                      MergeSessions):
             owner(connection).create_schema()
 
 
@@ -76,6 +84,7 @@ def _home(connection):
     guides = '<ul>' + ''.join(links) + '</ul>' if links else '<p>尚未建立导览剪辑。</p>'
     return (
         '<h1>口述史展导览字幕</h1>' + guides
+        + render_merge_entry(RevisionStore(connection).current_guides())
         + '<form action="/visitor" method="get"><label>发布号 '
         '<input type="number" name="issue" min="1" step="1" required></label>'
         '<button type="submit">查访客稿</button></form>'
@@ -99,18 +108,21 @@ class GuideRequestHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._json(400, {'error': '请求地址无效'})
             return
-        wants_html = url.path in {'/', '/audition', '/marks', '/worklist', '/visitor'}
+        wants_html = url.path in {'/', '/audition', '/marks', '/worklist', '/visitor',
+                                  '/merge/preview', '/merge/decision', '/merge/freeze',
+                                  '/merge/provenance'}
         wants_html = wants_html or (url.path == '/issues' and self.headers.get_content_type() == FORM_TYPE)
         try:
             with closing(connect_database(self.database)) as connection:
                 route(connection, url.path, _fields(url.query))
-        except (GuideNotFound, RevisionNotFound, IssueNotFound) as error:
+        except (GuideNotFound, RevisionNotFound, IssueNotFound, MergeSessionNotFound) as error:
             self._error(404, str(error), wants_html)
         except RecordingConflict as error:
             self._error(409, str(error), wants_html)
         except InvalidSelection as error:
             self._html(400, '未登记待核', render_mark_result(error=str(error)))
-        except (InvalidRecording, InvalidCut, BadRequest, json.JSONDecodeError, UnicodeDecodeError) as error:
+        except (InvalidRecording, InvalidCut, BadRequest, json.JSONDecodeError,
+                UnicodeDecodeError, MergeConflict, OrderCycleError) as error:
             self._error(400, str(error), wants_html)
         except sqlite3.Error:
             self._error(500, '存储操作未完成', wants_html)
@@ -140,6 +152,12 @@ class GuideRequestHandler(BaseHTTPRequestHandler):
         elif path == '/visitor':
             number, = _require(query, 'issue')
             self._html(200, '展厅访客字幕', render_visitor_guide(read(connection, _identifier(number))))
+        elif path == '/merge/provenance':
+            guide_id, revision = _require(query, 'guide', 'revision')
+            provenance = merge_provenance(connection, guide_id, _identifier(revision))
+            if provenance is None:
+                raise RevisionNotFound('该修订不是冻结合稿，查不到三稿出处')
+            self._html(200, '合稿三稿出处', render_provenance(guide_id, provenance))
         else:
             self._json(404, {'error': '未找到请求入口'})
 
@@ -158,8 +176,56 @@ class GuideRequestHandler(BaseHTTPRequestHandler):
             self._html(201, '已登记待核', render_mark_result(record))
         elif path == '/issues':
             self._publish(connection)
+        elif path in ('/merge/preview', '/merge/decision', '/merge/freeze'):
+            self._merge(connection, path)
         else:
             self._json(404, {'error': '未找到请求入口'})
+
+    def _merge(self, connection, path):
+        form = self._form_body()
+        if path == '/merge/preview':
+            guide_id, base, left, right = _require(form, 'guide', 'base_revision',
+                                                    'left_revision', 'right_revision')
+            preview = open_merge(connection, guide_id, _identifier(base), _identifier(left), _identifier(right))
+            self._html(200, '合稿预览', render_workbench(preview))
+            return
+        session_id = form.get('session_id')
+        if not isinstance(session_id, str):
+            raise BadRequest('缺少合稿审阅会话号')
+        session = _identifier(session_id)
+        if path == '/merge/freeze':
+            if set(form) != {'session_id'}:
+                raise BadRequest('冻结只受理审阅会话号')
+            frozen = freeze_merge(connection, session)
+            target = '/audition?' + urlencode({'guide': frozen.guide_id, 'revision': frozen.id})
+            self._send(303, 'text/plain; charset=utf-8', b'', location=target)
+            return
+        resolutions, dropped = self._merge_dispositions(form)
+        preview = update_dispositions(connection, session, resolutions, dropped)
+        self._html(200, '合稿预览', render_workbench(preview))
+
+    def _merge_dispositions(self, form):
+        # 同一页面上的选侧单选框与环要求复选框各按前缀区分，会话号单独提取。
+        resolutions = {}
+        dropped = []
+        for key, value in form.items():
+            if key == 'session_id':
+                continue
+            if key.startswith('content_'):
+                occurrence = _identifier(key.removeprefix('content_'))
+                if value == '':
+                    continue
+                resolutions[occurrence] = value
+            elif key.startswith('drop_'):
+                if value != '1':
+                    raise BadRequest('放弃要求的复选框取值无效')
+                parts = key.removeprefix('drop_').split('_')
+                if len(parts) != 2:
+                    raise BadRequest('先后要求字段无效')
+                dropped.append((_identifier(parts[0]), _identifier(parts[1])))
+            else:
+                raise BadRequest(f'未知合稿字段：{key}')
+        return resolutions, dropped
 
     def _publish(self, connection):
         if self.headers.get_content_type() == FORM_TYPE:
